@@ -17,6 +17,8 @@ PORT = 8888
 async def api_search(request: web.Request) -> web.Response:
     q = request.rel_url.query.get("q", "").strip()
     mode = request.rel_url.query.get("mode", "and")
+    # Allow fallback to be disabled via query param (fallback=0)
+    allow_fallback = request.rel_url.query.get("fallback", "1") != "0"
     k = min(int(request.rel_url.query.get("k", "10")), 50)
     redis_url = request.app["redis_url"]
 
@@ -24,7 +26,7 @@ async def api_search(request: web.Request) -> web.Response:
         return web.json_response({"results": [], "mode": mode, "query": q})
 
     try:
-        results, actual_mode = await search(q, redis_url, k, mode=mode)
+        results, actual_mode = await search(q, redis_url, k, mode=mode, allow_fallback=allow_fallback)
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
 
@@ -223,9 +225,12 @@ const results  = document.getElementById('results');
 const empty    = document.getElementById('empty');
 
 function hl(text, terms) {
-  // Simple highlight: wrap query stems in a span (case-insensitive, first 3 terms)
+  // Common stopwords to avoid highlighting (PT/EN)
+  const SW = new Set(['o', 'a', 'os', 'as', 'de', 'do', 'da', 'dos', 'das', 'em', 'no', 'na', 'nos', 'nas', 'para', 'com', 'por', 'um', 'uma', 'the', 'of', 'in', 'to', 'for', 'with', 'by', 'at', 'an', 'a']);
+  
   let out = text;
-  terms.slice(0, 3).forEach(t => {
+  // Use first 5 non-stopword terms for highlighting
+  terms.filter(t => t.length > 1 && !SW.has(t)).slice(0, 5).forEach(t => {
     if (!t) return;
     const re = new RegExp(`(${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
     out = out.replace(re, '<mark style="background:rgba(139,92,246,.3);color:#d4d8f0;border-radius:2px;padding:0 2px">$1</mark>');

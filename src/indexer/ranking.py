@@ -7,6 +7,7 @@ from redis.asyncio import Redis
 K1 = 1.5
 B = 0.75
 DEFAULT_AVGDL = 100.0
+MAX_CANDIDATES = 2000
 
 
 async def _total_chunks(redis: Redis) -> int:
@@ -33,6 +34,10 @@ async def bm25_score(
     """Score chunk_ids with BM25. Returns (chunk_id, score, meta) sorted descending."""
     if not chunk_ids or not query_stems:
         return []
+
+    # Limit candidates to protect performance during broad OR searches
+    if len(chunk_ids) > MAX_CANDIDATES:
+        chunk_ids = chunk_ids[:MAX_CANDIDATES]
 
     pipe = redis.pipeline(transaction=False)
     for stem in query_stems:

@@ -23,27 +23,36 @@ async def search(
     k: int,
     *,
     mode: str = "and",
+    allow_fallback: bool = True,
 ) -> tuple[list[dict], str]:
     lang = detect_lang("https://example.en/", query)
-    stems = tokenize_and_stem(query, lang) or [query.lower()]
+    raw_stems = tokenize_and_stem(query, lang) or [query.lower()]
+    # Deduplicate stems to avoid redundant Redis ops (preserves order)
+    stems = list(dict.fromkeys(raw_stems))
+
     redis: Redis = Redis.from_url(redis_url, decode_responses=True)
     keys = [f"idx:term:{s}" for s in stems]
+    
+    # Ensure mode is lowercase for comparison
+    mode = mode.lower()
 
     if mode == "and" and len(keys) > 1:
         chunk_ids = list(await redis.sinter(*keys))
     else:
+        # OR mode or single-term search
         all_ids: set[str] = set()
         for key in keys:
             all_ids.update(await redis.smembers(key))
         chunk_ids = list(all_ids)
 
-    # Fallback: if AND found nothing, retry with OR
-    if not chunk_ids and mode == "and":
+    # Fallback: if AND found nothing, retry with OR (if allowed)
+    if not chunk_ids and mode == "and" and len(keys) > 1 and allow_fallback:
         all_ids = set()
         for key in keys:
             all_ids.update(await redis.smembers(key))
         chunk_ids = list(all_ids)
-        mode = "or (fallback)"
+        if chunk_ids:
+            mode = "or (fallback)"
 
     avgdl = float(await redis.get("idx:chunk_size") or 100)
     scored = await bm25_score(redis, stems, chunk_ids, avgdl=avgdl)
@@ -105,15 +114,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("-k", type=int, default=10, help="Number of results (default: 10)")
     p.add_argument("--mode", choices=["and", "or"], default="and",
                    help="Query mode: AND (all terms, default) or OR (any term)")
+    p.add_argument("--no-fallback", action="store_false", dest="fallback",
+                   help="Disable automatic fallback from AND to OR mode")
     p.add_argument("--redis-url", type=str, default=settings.REDIS_URL)
     p.add_argument("--plain", action="store_true", help="Plain text output (no Rich)")
+    p.set_defaults(fallback=True)
     return p.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     q = " ".join(args.query)
-    results, mode = asyncio.run(search(q, args.redis_url, args.k, mode=args.mode))
+    results, mode = asyncio.run(search(q, args.redis_url, args.k, mode=args.mode, allow_fallback=args.fallback))
 
     if args.plain:
         print(f"query={q!r}  hits={len(results)}  mode={mode}")
